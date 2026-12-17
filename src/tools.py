@@ -78,6 +78,7 @@ def get_kpi_summary(store_id: str = "", start_date: str = "", end_date: str = ""
         return {"error": "no delivered orders for this filter"}
     out = _pick(kpi.headline(df), HEADLINE_KEYS)
     pk = kpi.peak_vs_offpeak(df).set_index("period").breach_pct.to_dict()
+    out["otd_gap_vs_target_pts"] = out.pop("sla_gap_pct")      # OTD minus target (negative = below target)
     out["peak_breach_pct"] = pk.get("peak")
     out["offpeak_breach_pct"] = pk.get("off-peak")
     out["scope"] = sid or "all stores"
@@ -106,6 +107,7 @@ def store_report(store_id: str) -> dict:
         return {"error": f"store {store_id} not found. Valid ids look like ST001 to ST100"}
     df = _slice(sid)
     h = _pick(kpi.headline(df), HEADLINE_KEYS)
+    h["otd_gap_vs_target_pts"] = h.pop("sla_gap_pct")
     row = sc[sc.store_id == sid].iloc[0]
     hours = kpi.by_dimension(df, "hour").sort_values("breach_pct", ascending=False).head(3)
     net = kpi.headline(_master())
@@ -170,12 +172,28 @@ TOOLS = [get_kpi_summary, worst_stores, store_report, risky_orders, explain_orde
 TOOL_MAP = {t.name: t for t in TOOLS}
 
 
+_EMPTY = {"", "null", "none", "n/a", "na", "undefined", "all", "any", "nan"}
+
+
+def clean_args(name: str, args: dict) -> dict:
+    """Drop null-like values and unknown keys. Small models often send store_id=null."""
+    allowed = set(TOOL_MAP[name].args.keys())
+    out = {}
+    for k, v in (args or {}).items():
+        if k not in allowed or v is None:
+            continue
+        if isinstance(v, str) and v.strip().lower() in _EMPTY:
+            continue
+        out[k] = v
+    return out
+
+
 def run_tool(name: str, args: dict) -> str:
     """Run a tool safely. Always returns a JSON string, never raises."""
     try:
         if name not in TOOL_MAP:
             return json.dumps({"error": f"unknown tool {name}. Available: {list(TOOL_MAP)}"})
-        result = TOOL_MAP[name].invoke(args or {})
+        result = TOOL_MAP[name].invoke(clean_args(name, args))
     except Exception as e:                      # bad arguments, missing files, etc.
         return json.dumps({"error": f"{type(e).__name__}: {str(e)[:200]}"})
     text = json.dumps(result, default=str)
