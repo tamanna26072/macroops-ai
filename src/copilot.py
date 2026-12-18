@@ -43,7 +43,53 @@ DATA_WORDS = re.compile(
     r"how many|average|stockout|cancel|picker|rider|headcount|peak|sla|what should|procedure|policy|"
     r"escalat|compensat|incident|rain", re.I)
 
+SOP_SYSTEM = """You answer questions for dark-store staff using ONLY the SOP excerpts below.
+Rules:
+- Start with the direct answer. Use short numbered steps when there are several actions.
+- Copy numbers, thresholds and times exactly as written.
+- If the question contains a number (for example 12 minutes), apply EVERY rule whose threshold it meets, lowest threshold first, and list all those actions.
+- Never reply with only a source tag. Put the source at the end in square brackets, like [SOP-004].
+- If the excerpts do not contain the answer, reply exactly: I could not find this in the SOPs.
+
+SOP excerpts:
+{context}"""
+
+OPS_RE = re.compile(
+    r"\b(kpi|otd|sla|breach\w*|deliver\w*|orders?|ord-\d+|stores?|st\d{2,3}|riders?|pickers?|picking|pick|stock\w*|inventory|"
+    r"sku|dispatch\w*|staff\w*|headcount|queue|peak|risk\w*|sop|escalat\w*|incident|cancel\w*|refund|compensat\w*|"
+    r"customers?|promis\w*|late|delay\w*|rain|outage|supervisor|manager|shift|on-time|fill|missing|performance|shap|model)\b", re.I)
+GREETING_RE = re.compile(r"^\s*(hi|hello|hey|hii|namaste|good (morning|afternoon|evening)|help|what can you do)\b[\s!.?]*$", re.I)
+HELP_TEXT = ("Hi! I can help with delivery KPIs, store reports, order risk and SOP procedures. "
+             "Try: 'Which stores have the highest breach rate?' or 'What to do during heavy rain?'")
+REFUSAL_TEXT = ("I only help with MacroOps operations: delivery KPIs, stores, order risk and SOPs. "
+                "I cannot answer that question.")
+
 STATEMENT_RE = re.compile(r"^\s*(my store is|i manage|i run|i work|i'?m |i am |remember|forget)", re.I)
+
+
+# ------------------------------------------------------------------ numeric rule filter
+# A 3B model cannot compare numbers reliably ("12 minutes" meets "over 5" AND "over 10").
+# So code keeps only the SOP lines whose time threshold the question's number meets.
+_OVER = re.compile(r"^(\s*[-*]?\s*)(over|more than|above)\s+(\d+(?:\.\d+)?)\s+(?:minutes?|mins?)\b", re.I)
+_RANGE = re.compile(r"^(\s*[-*]?\s*)(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+(?:minutes?|mins?)\b", re.I)
+_QMIN = re.compile(r"(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)\b", re.I)
+
+
+def minutes_in(question: str):
+    m = _QMIN.search(question)
+    return float(m.group(1)) if m else None
+
+
+def filter_by_minutes(text: str, n: float) -> str:
+    keep = []
+    for line in text.split("\n"):
+        m, r = _OVER.match(line), _RANGE.match(line)
+        if m and not n > float(m.group(3)):
+            continue
+        if r and not float(r.group(2)) <= n <= float(r.group(3)):
+            continue
+        keep.append(line)
+    return "\n".join(keep)
 
 
 def get_chat_llm():
@@ -126,6 +172,18 @@ class Copilot:
         self.use_router = use_router
         self.history: list = []          # Human/AI messages only (tool chatter dropped)
 
+    def warm(self):
+        """Load the embedding model and the LLM into memory once, so the first real question is fast."""
+        try:
+            from src.tools import _rag_store
+            _rag_store()
+        except Exception:
+            pass
+        try:
+            self.llm.invoke("hi")
+        except Exception:
+            pass
+
     def reset_chat(self):
         self.history = []
 
@@ -136,13 +194,28 @@ class Copilot:
                 "seconds": round(time.time() - t0, 1)}
 
     def _sop_answer(self, question: str, data: dict) -> str:
-        from src.rag import PROMPT
-        ex = data.get("excerpts") or []
+        from langchain_core.prompts import ChatPromptTemplate
+        ex = [dict(e) for e in (data.get("excerpts") or [])[:2]]   # top 2 only: shorter prompt, faster on CPU
         if not ex:
             return "I could not find this in the SOPs."
+        n = minutes_in(question)
+        if n is not None:                            # keep only rules whose time threshold applies
+            for e in ex:
+                e["text"] = filter_by_minutes(e["text"], n)
         ctx = "\n\n".join(f"[{e['source']}]\n{e['text']}" for e in ex)
-        msg = self.llm.invoke(PROMPT.format_messages(context=ctx, question=question))
+        if n is not None:                            # threshold table: code lists the rules that apply, no LLM
+            rules = [re.sub(r"^\s*[-*]\s*", "", ln).strip() for ln in ex[0]["text"].split("\n")
+                     if _OVER.match(ln) or _RANGE.match(ln)]
+            if rules:
+                body = "\n".join(f"{i}. {r}" for i, r in enumerate(rules, 1))
+                return (f"At {n:g} minutes, these rules apply ({ex[0]['source']}):\n{body}"
+                        "\n\nSources: " + "; ".join(e["source"] for e in ex))
+        prompt = ChatPromptTemplate.from_messages([("system", SOP_SYSTEM), ("human", "{question}")])
+        msg = self.llm.invoke(prompt.format_messages(context=ctx, question=question))
         ans = (getattr(msg, "content", str(msg)) or "").strip()
+        core = re.sub(r"\[[^\]]*\]", "", ans).strip()
+        if len(core) < 40:                            # model returned nothing useful: show the SOP text itself
+            ans = f"The SOP says ({ex[0]['source']}):\n{ex[0]['text'][:600]}"
         return ans + "\n\nSources: " + "; ".join(e["source"] for e in ex)
 
     # -------------------------------------------------- main entry
@@ -162,6 +235,8 @@ class Copilot:
                                 [], changed, t0, "memory")
 
         if self.use_router:
+            if GREETING_RE.match(resolved):
+                return self._result(text, HELP_TEXT, [], changed, t0, "guard")
             r = route(resolved)
             if r:
                 tool, args = r
@@ -175,6 +250,8 @@ class Copilot:
                 if changed:
                     answer = f"Noted ({'; '.join(changed)}). " + answer
                 return self._result(text, answer, used, changed, t0, "router")
+            if not OPS_RE.search(resolved):          # off-topic: refuse in code, do not ask the model
+                return self._result(text, REFUSAL_TEXT, [], changed, t0, "guard")
 
         return self._llm_chat(text, resolved, changed, t0)
 
@@ -216,6 +293,8 @@ class Copilot:
 # ------------------------------------------------------------------ CLI
 def main():
     cp = Copilot()
+    print("Warming up (loads models once, about 20-60 s)...")
+    cp.warm()
     print("MacroOps Copilot. Ask about KPIs, stores, orders or SOPs. 'exit' to quit.")
     if cp.memory.prompt_text():
         print(cp.memory.prompt_text().strip())
