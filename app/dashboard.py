@@ -354,8 +354,9 @@ elif page == "AI Copilot":
     if "copilot" not in st.session_state:
         try:
             from src.copilot import Copilot
-            with st.spinner("Starting Copilot..."):
+            with st.spinner("Starting Copilot and loading models (first time only, up to a minute)..."):
                 st.session_state.copilot = Copilot()
+                st.session_state.copilot.warm()
         except Exception as e:
             st.error(f"Could not start Copilot: {e}")
             st.info("Check Ollama is running (ollama list) and langchain-ollama is installed.")
@@ -394,7 +395,7 @@ elif page == "AI Copilot":
                     with st.expander(f"Tools used ({len(r['tools'])})"):
                         for t in r["tools"]:
                             st.code(f"{t['name']}({t['args']})\n{t['result'][:600]}", language="json")
-                st.caption(f"{r['seconds']}s")
+                st.caption(f"{r['seconds']}s | answered by: {'rules + tools' if r['path'] == 'router' else r['path']}")
                 st.session_state.chat.append({"role": "assistant", "content": r["answer"], "tools": r["tools"]})
             except Exception as e:
                 st.error(f"Copilot error: {e}")

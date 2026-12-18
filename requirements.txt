@@ -8,3 +8,12 @@ shap
 streamlit
 plotly
 pyarrow
+langchain-core
+langchain-text-splitters
+langchain-chroma
+langchain-huggingface
+langchain-ollama
+chromadb
+sentence-transformers
+fastapi
+uvicorn
