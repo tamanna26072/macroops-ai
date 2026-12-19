@@ -11,18 +11,24 @@ fast (under 1 s) and the numbers are exact. Everything else goes to the LLM.
 import re
 
 # ------------------------------------------------------------------ patterns
-ORDER_RE = re.compile(r"\bord[-\s]?(\d{3,6})\b", re.I)
-STORE_RE = re.compile(r"\bst[-\s]?(\d{1,3})\b", re.I)
+ORDER_RE = re.compile(r"\b(?:ord|order)(?:\s+no\.?)?[-\s#]*(\d{3,6})\b", re.I)   # ORD-082529, order 82529, order no. 82529
+STORE_RE = re.compile(r"\b(?:st|store)[-\s#]*(\d{1,3})\b", re.I)                    # ST095, st-95, store 95, store #95
 
-RISKY_RE = re.compile(r"riskiest|highest[- ]risk|most at[- ]risk|top[- ]risk|at[- ]risk orders|risky orders|likely to (?:be late|breach)", re.I)
+RISKY_RE = re.compile(r"riskiest|highest[- ]risk|most at[- ]risk|top[- ]risk|at[- ]risk orders|risky orders|risky|orders?\s+(?:that are |which are )?at[- ]risk|likely to (?:be late|breach)|"
+                      r"(?:will|going to|about to|might|may)\s+(?:probably |likely )?(?:be|get) late|will (?:probably )?breach", re.I)
 SOP_RE = re.compile(
-    r"what should|what to do|what do we do|what happens|how (?:do|should|to|can) (?:we|i|you|the)|procedure|policy|escalat|"
-    r"who (?:handles|is responsible|should i call|do i call)|compensat|refund|incident|outage|goes? down|"
+    r"\bdefine\b|what is meant by|what (?:must|can) (?:a |an |the )?(?:picker|rider|supervisor|manager|dispatcher|team)|"
+    r"when should .{0,40}(?:go|be escalated|be reported)|what should|what to do|what do we do|what happens|how (?:do|should|to|can) (?:we|i|you|the)|how (?:fast|quickly|soon) (?:must|should|do|does|can)|"
+    r"procedure|policy|escalat|who (?:handles|is responsible|should i call|do i call)|compensat|refund|incident|outage|goes? down|"
     r"heavy rain|\brain\b|\bsop\b|playbook|definition|what does .+ mean|meaning of|threshold|"
-    r"standard|guideline|checklist|steps|\btarget\b|model card|how accurate|limitations?|what is (?:a |an |the )?(?:phantom|pending task|store load|fill rate|severe breach)", re.I)
-WORST_RE = re.compile(r"worst|highest breach|most late|problem stores|bad(?:dest)? stores|lowest on[- ]?time|top \d+ stores|which stores?|weakest|underperform", re.I)
+    r"standard|guideline|checklist|steps|\btarget\b|model card|how accurate|limitations?|understaffed|phantom|"
+    r"explain (?:the )?(?:escalation|sla|otd|breach|process|policy)|"
+    r"what is (?:a |an |the )?(?:pending task|store load|fill rate|severe breach)", re.I)
+WORST_RE = re.compile(r"doing (?:badly|poorly)|struggling|needs? (?:the most )?help|biggest problem|worst|highest breach|most late|"
+                      r"problem stores|bad(?:dest)? stores|lowest on[- ]?time|top \d+ stores|which stores?|weakest|underperform", re.I)
 KPI_RE = re.compile(r"on[- ]?time|otd|breach|\bsla\b|kpi|delivery time|cancel|fill rate|pick time|assignment delay|"
-                    r"severe|late deliver|performance|how are we doing|overall|summary|peak", re.I)
+                    r"severe|late deliver|performance|how are we doing|overall|summary|peak|"
+                    r"were late|are late|late orders?|percent(?:age)?.{0,25}late|pick(?:ing)? (?:time|takes?|duration)|how long.{0,15}pick|time to deliver", re.I)
 
 
 def _clean(text: str) -> str:
